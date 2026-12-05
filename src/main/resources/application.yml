@@ -1,0 +1,29 @@
+server:
+  port: 8080
+spring:
+  application:
+    name: hdt-context-memory
+  ai:
+    model:
+      chat: ollama
+    ollama:
+      base-url: ${OLLAMA_BASE_URL:http://localhost:11434}
+      chat:
+        model: ${HDT_LLM_MODEL:qwen3.5:0.8b}
+        temperature: 0.0
+        num-ctx: ${HDT_NUM_CTX:32768}
+        num-predict: 192
+        keep-alive: 10m
+hdt:
+  ollama:
+    base-url: ${OLLAMA_BASE_URL:http://localhost:11434}
+    chat-model: ${HDT_LLM_MODEL:qwen3.5:0.8b}
+    embedding-model: ${HDT_EMBED_MODEL:nomic-embed-text}
+    num-ctx: ${HDT_NUM_CTX:32768}
+    temperature: 0.0
+  benchmark:
+    dataset: ${HDT_DATASET:data/longmemeval_s_cleaned.json}
+    output-dir: ${HDT_OUTPUT:results}
+    max-context-chars: ${HDT_MAX_CONTEXT_CHARS:56000}
+    top-k: ${HDT_TOP_K:8}
+    runtime-label: ${HDT_RUNTIME_LABEL:unspecified}

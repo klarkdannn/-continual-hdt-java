@@ -1,0 +1,13 @@
+target/
+out/
+.idea/
+.vscode/
+*.iml
+.DS_Store
+*.log
+results/
+data/*.json
+!data/.gitkeep
+.env
+.env.*
+!.env.example

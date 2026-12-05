@@ -1,0 +1,6 @@
+strategy,question_type,n,exact_match_mean,token_f1_mean,retrieval_recall_mean,answer_wall_ms_mean,tokens_per_second_mean
+"bm25-rag","single-session-user",5,0.00000,0.05714,0.80000,3934.00000,78.96058
+"dense-rag","single-session-user",5,0.00000,0.00667,0.60000,3680.80000,81.14039
+"hierarchical-summary","single-session-user",5,0.00000,0.04800,0.80000,4317.80000,75.79637
+"hybrid-temporal-rag","single-session-user",5,0.00000,0.13333,0.80000,3533.00000,80.36784
+"recent-window","single-session-user",5,0.00000,0.00455,0.20000,4553.00000,82.37287

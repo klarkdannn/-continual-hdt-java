@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>HDT Context Memory Lab</title>
+  <style>
+    :root{font-family:Inter,system-ui,-apple-system,sans-serif;color:#1b2533;background:#f4f6fa}
+    body{max-width:1100px;margin:30px auto;padding:0 18px}
+    h1{margin-bottom:4px;font-size:30px}h2{font-size:19px;margin:0 0 12px}
+    .sub{color:#617086;margin-top:0}
+    .card{background:#fff;border:1px solid #dce3ec;border-radius:14px;padding:20px;margin:16px 0;box-shadow:0 2px 9px #16243a0b}
+    button{background:#205da8;color:#fff;border:0;border-radius:8px;padding:11px 16px;font-weight:600;cursor:pointer}
+    button:disabled{opacity:.55;cursor:wait}
+    input,textarea{width:100%;box-sizing:border-box;border:1px solid #cbd4e0;border-radius:8px;padding:10px;margin:6px 0 12px;font:inherit}
+    textarea{resize:vertical}pre{background:#f1f4f8;border-radius:9px;padding:13px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:460px;overflow:auto}
+    .muted{color:#66758a;font-size:13px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:10px}
+    .choice{border:1px solid #e0e6ee;border-radius:8px;padding:9px;font-size:14px}.choice input{width:auto;margin:0 6px 0 0}
+    code{background:#eef2f7;padding:2px 5px;border-radius:4px}.tag{display:inline-block;background:#edf4ff;color:#24538c;padding:4px 8px;border-radius:20px;font-size:12px;margin:2px}
+  </style>
+</head>
+<body>
+  <h1>HDT Context Memory Lab</h1>
+  <p class="sub">Локальная Qwen3.5 через Ollama · Spring AI · LongMemEval-S · сравнение стратегий долгосрочной памяти</p>
+
+  <section class="card">
+    <h2>1. Состояние окружения и модели</h2>
+    <button id="healthButton" onclick="health()">Проверить Ollama и загруженную модель</button>
+    <pre id="health">Проверка при открытии страницы...</pre>
+    <span class="tag">Qwen3.5-0.8B</span><span class="tag">nomic-embed-text</span><span class="tag">local inference</span>
+  </section>
+
+  <section class="card">
+    <h2>2. Сравнить методы памяти на LongMemEval</h2>
+    <label for="limit">Количество вопросов (5 — только smoke test; 500 — полный LongMemEval-S)</label>
+    <input id="limit" type="number" value="5" min="1" max="500">
+    <p class="muted">Все выбранные стратегии получают одинаковый вопрос и одну и ту же Qwen-модель.</p>
+    <div class="grid" id="strategyChoices">
+      <label class="choice"><input type="checkbox" value="recent-window" checked> Recent / rolling window</label>
+      <label class="choice"><input type="checkbox" value="bm25-rag" checked> BM25 lexical RAG</label>
+      <label class="choice"><input type="checkbox" value="dense-rag" checked> Dense vector RAG</label>
+      <label class="choice"><input type="checkbox" value="hybrid-temporal-rag" checked> Hybrid temporal RAG</label>
+      <label class="choice"><input type="checkbox" value="hierarchical-summary" checked> Hierarchical summary</label>
+    </div>
+    <p><button id="runButton" onclick="runBenchmark()">Запустить выбранные стратегии</button></p>
+    <pre id="bench">Ожидание запуска.</pre>
+  </section>
+
+  <section class="card">
+    <h2>3. Проверить ответ модели вручную</h2>
+    <label for="memory">Контекст / воспоминания</label>
+    <textarea id="memory" rows="7" placeholder="Вставьте обезличенную историю диалога или факты пользователя..."></textarea>
+    <label for="question">Вопрос к памяти</label>
+    <input id="question" placeholder="Какое предпочтение пользователь упоминал ранее?">
+    <button id="askButton" onclick="ask()">Спросить локальную Qwen</button>
+    <pre id="answer">Ответ появится здесь.</pre>
+  </section>
+
+  <section class="card">
+    <h2>4. Где искать данные эксперимента</h2>
+    <p>CSV и JSONL сохраняются в папке <code>results/</code> внутри проекта. Откройте их в Numbers, Excel или текстовом редакторе.</p>
+    <p class="muted">Итоговая таблица: <code>benchmark-summary-*.csv</code>. Разбивка по типам: <code>benchmark-by-type-*.csv</code>. Подробные результаты и ответы: <code>benchmark-details-*.csv</code> и <code>predictions-*.jsonl</code>.</p>
+  </section>
+
+<script>
+let pollTimer = null;
+async function health(){
+  const button=document.getElementById('healthButton');button.disabled=true;
+  try{const r=await fetch('/api/health');document.getElementById('health').textContent=JSON.stringify(await r.json(),null,2)}
+  catch(e){document.getElementById('health').textContent='Не удалось связаться с приложением: '+e}
+  finally{button.disabled=false}
+}
+async function runBenchmark(){
+  const button=document.getElementById('runButton');button.disabled=true;
+  const limit=Math.max(1,Math.min(500,Number(document.getElementById('limit').value)||5));
+  const selected=[...document.querySelectorAll('#strategyChoices input:checked')].map(x=>x.value);
+  if(!selected.length){document.getElementById('bench').textContent='Выберите хотя бы одну стратегию.';button.disabled=false;return}
+  const params=new URLSearchParams();params.set('limit',String(limit));selected.forEach(x=>params.append('strategies',x));
+  document.getElementById('bench').textContent='Отправка фонового задания...';
+  try{
+    const r=await fetch('/api/benchmark/run?'+params.toString(),{method:'POST'});const data=await r.json();
+    document.getElementById('bench').textContent=JSON.stringify(data,null,2);
+    if(!r.ok){button.disabled=false;return}
+    if(pollTimer)clearInterval(pollTimer);
+    pollTimer=setInterval(async()=>{
+      try{
+        const sr=await fetch('/api/benchmark/status');const state=await sr.json();
+        document.getElementById('bench').textContent=JSON.stringify(state,null,2);
+        if(!state.running){clearInterval(pollTimer);pollTimer=null;button.disabled=false}
+      }catch(e){document.getElementById('bench').textContent='Ошибка чтения статуса: '+e;clearInterval(pollTimer);pollTimer=null;button.disabled=false}
+    },3000);
+  }catch(e){document.getElementById('bench').textContent='Ошибка запуска: '+e;button.disabled=false}
+}
+async function ask(){
+  const button=document.getElementById('askButton');button.disabled=true;
+  const body={memory:document.getElementById('memory').value,question:document.getElementById('question').value};
+  try{const r=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});document.getElementById('answer').textContent=JSON.stringify(await r.json(),null,2)}
+  catch(e){document.getElementById('answer').textContent='Ошибка запроса: '+e}
+  finally{button.disabled=false}
+}
+health();
+</script>
+</body>
+</html>
