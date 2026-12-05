@@ -33,6 +33,13 @@ public class OllamaGateway {
     }
 
     public ChatResult chat(String system, String user) {
+        return chat(system, user, 192);
+    }
+
+    public ChatResult chat(String system, String user, int numPredict) {
+        if (numPredict < 1 || numPredict > 4096) {
+            throw new IllegalArgumentException("numPredict must be between 1 and 4096");
+        }
         long start = System.nanoTime();
         Map<String, Object> body = new HashMap<>();
         body.put("model", chatModel);
@@ -41,7 +48,7 @@ public class OllamaGateway {
         body.put("messages", List.of(
                 Map.of("role", "system", "content", system),
                 Map.of("role", "user", "content", user)));
-        body.put("options", Map.of("temperature", temperature, "num_ctx", contextTokens, "num_predict", 192));
+        body.put("options", Map.of("temperature", temperature, "num_ctx", contextTokens, "num_predict", numPredict));
         JsonNode response = rest.post().uri("/api/chat").contentType(MediaType.APPLICATION_JSON)
                 .body(body).retrieve().body(JsonNode.class);
         long wallMs = (System.nanoTime() - start) / 1_000_000;

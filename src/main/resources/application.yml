@@ -27,3 +27,4 @@ hdt:
     max-context-chars: ${HDT_MAX_CONTEXT_CHARS:56000}
     top-k: ${HDT_TOP_K:8}
     runtime-label: ${HDT_RUNTIME_LABEL:unspecified}
+    save-context-audit: ${HDT_SAVE_CONTEXT_AUDIT:true}

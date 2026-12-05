@@ -31,18 +31,27 @@
   </section>
 
   <section class="card">
-    <h2>2. Сравнить методы памяти на LongMemEval</h2>
-    <label for="limit">Количество вопросов (5 — только smoke test; 500 — полный LongMemEval-S)</label>
-    <input id="limit" type="number" value="5" min="1" max="500">
-    <p class="muted">Все выбранные стратегии получают одинаковый вопрос и одну и ту же Qwen-модель.</p>
-    <div class="grid" id="strategyChoices">
-      <label class="choice"><input type="checkbox" value="recent-window" checked> Recent / rolling window</label>
-      <label class="choice"><input type="checkbox" value="bm25-rag" checked> BM25 lexical RAG</label>
-      <label class="choice"><input type="checkbox" value="dense-rag" checked> Dense vector RAG</label>
-      <label class="choice"><input type="checkbox" value="hybrid-temporal-rag" checked> Hybrid temporal RAG</label>
-      <label class="choice"><input type="checkbox" value="hierarchical-summary" checked> Hierarchical summary</label>
+    <h2>2. Эксперимент LongMemEval-S</h2>
+    <p class="muted">Рекомендуемый быстрый режим сначала проверяет retrieval на всех 500 вопросах, затем запускает Qwen на сбалансированной выборке по всем шести категориям. Это не полный LLM-прогон 500 вопросов.</p>
+    <div class="grid">
+      <button id="retrievalButton" onclick="startJob('/api/benchmark/retrieval-audit','Полный retrieval-аудит 500 вопросов')">Проверить retrieval на всех 500 вопросах</button>
+      <button id="quickButton" onclick="startJob('/api/benchmark/quick?perType=2&seed=20261205','Быстрый LLM-тест: 2 вопроса на категорию')">Быстрый LLM-тест (12–13 вопросов)</button>
     </div>
-    <p><button id="runButton" onclick="runBenchmark()">Запустить выбранные стратегии</button></p>
+    <hr style="border:0;border-top:1px solid #e0e6ee;margin:18px 0">
+    <details>
+      <summary>Настроить отдельный LLM benchmark вручную</summary>
+      <label for="limit">Количество первых вопросов (полный набор 500 может занять много часов)</label>
+      <input id="limit" type="number" value="5" min="1" max="500">
+      <p class="muted">Все выбранные стратегии получают одинаковый вопрос и одну и ту же Qwen-модель.</p>
+      <div class="grid" id="strategyChoices">
+        <label class="choice"><input type="checkbox" value="recent-window" checked> Recent / rolling window</label>
+        <label class="choice"><input type="checkbox" value="bm25-rag" checked> BM25 lexical RAG</label>
+        <label class="choice"><input type="checkbox" value="dense-rag" checked> Dense vector RAG</label>
+        <label class="choice"><input type="checkbox" value="hybrid-temporal-rag" checked> Hybrid temporal RAG</label>
+        <label class="choice"><input type="checkbox" value="hierarchical-summary"> Hierarchical summary</label>
+      </div>
+      <p><button id="runButton" onclick="runBenchmark()">Запустить отдельный LLM benchmark</button></p>
+    </details>
     <pre id="bench">Ожидание запуска.</pre>
   </section>
 
@@ -70,31 +79,41 @@ async function health(){
   catch(e){document.getElementById('health').textContent='Не удалось связаться с приложением: '+e}
   finally{button.disabled=false}
 }
+function setJobButtons(disabled){
+  ['retrievalButton','quickButton','runButton'].forEach(id=>{const el=document.getElementById(id);if(el)el.disabled=disabled;});
+}
+function pollJob(){
+  if(pollTimer)clearInterval(pollTimer);
+  pollTimer=setInterval(async()=>{
+    try{
+      const sr=await fetch('/api/benchmark/status');const state=await sr.json();
+      document.getElementById('bench').textContent=JSON.stringify(state,null,2);
+      if(!state.running){clearInterval(pollTimer);pollTimer=null;setJobButtons(false)}
+    }catch(e){document.getElementById('bench').textContent='Ошибка чтения статуса: '+e;clearInterval(pollTimer);pollTimer=null;setJobButtons(false)}
+  },3000);
+}
+async function startJob(url,label){
+  setJobButtons(true);document.getElementById('bench').textContent=label+' — отправка задания...';
+  try{
+    const r=await fetch(url,{method:'POST'});const data=await r.json();
+    document.getElementById('bench').textContent=JSON.stringify(data,null,2);
+    if(!r.ok){setJobButtons(false);return}
+    pollJob();
+  }catch(e){document.getElementById('bench').textContent='Ошибка запуска: '+e;setJobButtons(false)}
+}
 async function runBenchmark(){
-  const button=document.getElementById('runButton');button.disabled=true;
   const limit=Math.max(1,Math.min(500,Number(document.getElementById('limit').value)||5));
   const selected=[...document.querySelectorAll('#strategyChoices input:checked')].map(x=>x.value);
-  if(!selected.length){document.getElementById('bench').textContent='Выберите хотя бы одну стратегию.';button.disabled=false;return}
+  if(!selected.length){document.getElementById('bench').textContent='Выберите хотя бы одну стратегию.';return}
   const params=new URLSearchParams();params.set('limit',String(limit));selected.forEach(x=>params.append('strategies',x));
-  document.getElementById('bench').textContent='Отправка фонового задания...';
-  try{
-    const r=await fetch('/api/benchmark/run?'+params.toString(),{method:'POST'});const data=await r.json();
-    document.getElementById('bench').textContent=JSON.stringify(data,null,2);
-    if(!r.ok){button.disabled=false;return}
-    if(pollTimer)clearInterval(pollTimer);
-    pollTimer=setInterval(async()=>{
-      try{
-        const sr=await fetch('/api/benchmark/status');const state=await sr.json();
-        document.getElementById('bench').textContent=JSON.stringify(state,null,2);
-        if(!state.running){clearInterval(pollTimer);pollTimer=null;button.disabled=false}
-      }catch(e){document.getElementById('bench').textContent='Ошибка чтения статуса: '+e;clearInterval(pollTimer);pollTimer=null;button.disabled=false}
-    },3000);
-  }catch(e){document.getElementById('bench').textContent='Ошибка запуска: '+e;button.disabled=false}
+  await startJob('/api/benchmark/run?'+params.toString(),'Пользовательский LLM benchmark');
 }
 async function ask(){
   const button=document.getElementById('askButton');button.disabled=true;
-  const body={memory:document.getElementById('memory').value,question:document.getElementById('question').value};
-  try{const r=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});document.getElementById('answer').textContent=JSON.stringify(await r.json(),null,2)}
+  const question=document.getElementById('question').value.trim();
+  if(!question){document.getElementById('answer').textContent='Введите вопрос перед отправкой.';button.disabled=false;return}
+  const body={memory:document.getElementById('memory').value,question};
+  try{const r=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const data=await r.json();document.getElementById('answer').textContent=JSON.stringify(data,null,2);if(!r.ok)document.getElementById('answer').textContent='HTTP '+r.status+'\n'+JSON.stringify(data,null,2)}
   catch(e){document.getElementById('answer').textContent='Ошибка запроса: '+e}
   finally{button.disabled=false}
 }

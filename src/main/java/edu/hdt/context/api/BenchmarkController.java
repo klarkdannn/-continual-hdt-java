@@ -46,6 +46,31 @@ public class BenchmarkController {
         }
     }
 
+    @PostMapping("/benchmark/quick")
+    public ResponseEntity<?> quick(@RequestParam(required = false) String dataset,
+                                    @RequestParam(defaultValue = "2") @Min(1) @Max(5) int perType,
+                                    @RequestParam(defaultValue = "2026") long seed,
+                                    @RequestParam(required = false) List<String> strategies) {
+        try {
+            Map<String, Object> accepted = jobs.startQuick(
+                    dataset == null || dataset.isBlank() ? null : Path.of(dataset), perType, seed, strategies);
+            return ResponseEntity.accepted().body(accepted);
+        } catch (Exception ex) {
+            return ResponseEntity.badRequest().body(Map.of("error", ex.getMessage()));
+        }
+    }
+
+    @PostMapping("/benchmark/retrieval-audit")
+    public ResponseEntity<?> retrievalAudit(@RequestParam(required = false) String dataset) {
+        try {
+            Map<String, Object> accepted = jobs.startRetrievalAudit(
+                    dataset == null || dataset.isBlank() ? null : Path.of(dataset));
+            return ResponseEntity.accepted().body(accepted);
+        } catch (Exception ex) {
+            return ResponseEntity.badRequest().body(Map.of("error", ex.getMessage()));
+        }
+    }
+
     @GetMapping("/benchmark/status")
     public Map<String, Object> status() { return jobs.status(); }
 }

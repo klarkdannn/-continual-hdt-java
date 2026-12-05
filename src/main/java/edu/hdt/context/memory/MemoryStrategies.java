@@ -2,6 +2,7 @@ package edu.hdt.context.memory;
 
 import edu.hdt.context.data.LongMemEvalExample;
 import edu.hdt.context.data.MemoryChunk;
+import edu.hdt.context.data.MemoryTurn;
 import edu.hdt.context.llm.OllamaGateway;
 import org.springframework.stereotype.Component;
 
@@ -9,15 +10,39 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
 
 @Component
 public class MemoryStrategies {
+    private static final int EMBEDDING_CACHE_LIMIT = 8_192;
+    private static final int SUMMARY_CACHE_LIMIT = 128;
+
     private final OllamaGateway ollama;
-    private final Map<String, double[]> embeddingCache = new ConcurrentHashMap<>();
-    private final Map<String, MemoryChunk> summaryCache = new ConcurrentHashMap<>();
+    // Bounded LRU caches prevent an unbounded heap increase on the 500-question run.
+    // Separate namespaces keep Dense RAG from warming Hybrid RAG's cache (and vice versa).
+    private final Map<String, double[]> embeddingCache = lruCache(EMBEDDING_CACHE_LIMIT);
+    private final Map<String, MemoryChunk> summaryCache = lruCache(SUMMARY_CACHE_LIMIT);
 
     public MemoryStrategies(OllamaGateway ollama) { this.ollama = ollama; }
+
+    /** Clear process-wide caches before each measured run so warm-up history cannot bias latency. */
+    public void resetRunCaches() {
+        embeddingCache.clear();
+        summaryCache.clear();
+    }
+
+    public Map<String, Integer> cacheSizes() {
+        return Map.of("embeddingEntries", embeddingCache.size(), "summaryEntries", summaryCache.size(),
+                "embeddingCacheLimit", EMBEDDING_CACHE_LIMIT, "summaryCacheLimit", SUMMARY_CACHE_LIMIT);
+    }
+
+    private static <K, V> Map<K, V> lruCache(int limit) {
+        return Collections.synchronizedMap(new LinkedHashMap<>(128, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<K, V> eldest) {
+                return size() > limit;
+            }
+        });
+    }
 
     public List<String> ids() {
         return List.of("recent-window", "bm25-rag", "dense-rag", "hybrid-temporal-rag", "hierarchical-summary");
@@ -68,8 +93,8 @@ public class MemoryStrategies {
     private MemorySelection dense(LongMemEvalExample e, int maxChars, int topK) {
         long start = System.nanoTime();
         List<MemoryChunk> docs = e.sessions();
-        List<double[]> vectors = embedCached(docs.stream().map(d -> d.date() + "\n" + d.text()).toList());
-        double[] queryVector = embedCached(List.of(expandedQuery(e))).get(0);
+        List<double[]> vectors = embedCached(docs.stream().map(d -> d.date() + "\n" + d.text()).toList(), "dense-rag");
+        double[] queryVector = embedCached(List.of(expandedQuery(e)), "dense-rag").get(0);
         List<Scored> ranked = new ArrayList<>();
         for (int i = 0; i < docs.size(); i++) {
             ranked.add(new Scored(docs.get(i), Math.max(0.0, TextRanker.cosine(queryVector, vectors.get(i)))));
@@ -86,8 +111,8 @@ public class MemoryStrategies {
         long start = System.nanoTime();
         List<MemoryChunk> docs = e.sessions();
         List<String> texts = docs.stream().map(d -> d.date() + "\n" + d.text()).toList();
-        List<double[]> vectors = embedCached(texts);
-        double[] queryVector = embedCached(List.of(expandedQuery(e))).get(0);
+        List<double[]> vectors = embedCached(texts, "hybrid-temporal-rag");
+        double[] queryVector = embedCached(List.of(expandedQuery(e)), "hybrid-temporal-rag").get(0);
         Map<MemoryChunk, Double> lexical = TextRanker.bm25(expandedQuery(e), docs);
         double maxLexical = lexical.values().stream().mapToDouble(Double::doubleValue).max().orElse(1.0);
         int newestOrder = docs.stream().mapToInt(MemoryChunk::order).max().orElse(0);
@@ -156,8 +181,10 @@ public class MemoryStrategies {
     private SummaryResult summarizeBatch(List<MemoryChunk> batch) {
         StringBuilder input = new StringBuilder();
         List<String> sourceIds = new ArrayList<>();
+        List<MemoryTurn> sourceTurns = new ArrayList<>();
         for (MemoryChunk d : batch) {
-            sourceIds.add(d.sessionId());
+            sourceIds.addAll(d.sourceSessionIds());
+            sourceTurns.addAll(d.sourceTurns());
             input.append("[session=").append(d.sessionId()).append(", date=")
                     .append(d.date()).append("]\n").append(d.text()).append("\n\n");
         }
@@ -169,17 +196,28 @@ public class MemoryStrategies {
         OllamaGateway.ChatResult result = ollama.chat(
                 "You create a factual memory summary. Preserve names, dates, preferences, commitments, values and changes over time. "
                         + "Do not infer missing facts. Keep contradictions and later corrections explicit. "
-                        + "Output compact bullet points and retain source session ids. Do not answer a question.",
+                        + "Output compact bullet points. Do not answer a question.",
                 "Summarize these chronological conversation sessions without losing specific facts:\n" + input);
-        MemoryChunk summary = new MemoryChunk("summary:" + String.join("|", sourceIds),
-                "summary", batch.get(0).order(), result.content());
+        MemoryChunk summary = new MemoryChunk("summary:" + cacheKey.substring(0, 12),
+                batch.get(0).date(), batch.get(0).order(), result.content(),
+                List.copyOf(new LinkedHashSet<>(sourceIds)), List.copyOf(sourceTurns), true);
         MemoryChunk previous = summaryCache.putIfAbsent(cacheKey, summary);
         return new SummaryResult(previous == null ? summary : previous, elapsedMs(start));
     }
 
-    private List<double[]> embedCached(List<String> texts) {
+    private List<double[]> embedCached(List<String> texts, String cacheNamespace) {
         if (texts.isEmpty()) return List.of();
-        List<String> keys = texts.stream().map(MemoryStrategies::sha256).toList();
+        // If one question itself exceeds the cache capacity, embed it in bounded batches
+        // without inserting into the LRU map (avoids evicting vectors before they are read).
+        if (texts.size() >= EMBEDDING_CACHE_LIMIT - 1) {
+            List<double[]> uncached = new ArrayList<>(texts.size());
+            for (int from = 0; from < texts.size(); from += 32) {
+                List<String> batch = texts.subList(from, Math.min(texts.size(), from + 32));
+                uncached.addAll(ollama.embed(batch));
+            }
+            return List.copyOf(uncached);
+        }
+        List<String> keys = texts.stream().map(text -> cacheNamespace + ":" + sha256(text)).toList();
         LinkedHashMap<String, String> missing = new LinkedHashMap<>();
         for (int i = 0; i < keys.size(); i++) {
             if (!embeddingCache.containsKey(keys.get(i))) missing.putIfAbsent(keys.get(i), texts.get(i));
@@ -194,9 +232,11 @@ public class MemoryStrategies {
     }
 
     private static String expandedQuery(LongMemEvalExample e) {
+        // questionType is benchmark ground-truth metadata; never expose it to retrieval.
         StringBuilder q = new StringBuilder(e.question());
-        if (e.questionDate() != null && !e.questionDate().isBlank()) q.append(" reference date ").append(e.questionDate());
-        if (e.questionType() != null && !e.questionType().isBlank()) q.append(" question type ").append(e.questionType());
+        if (e.questionDate() != null && !e.questionDate().isBlank()) {
+            q.append(" reference date ").append(e.questionDate());
+        }
         return q.toString();
     }
 
